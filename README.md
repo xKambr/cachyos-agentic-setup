@@ -28,15 +28,11 @@ Idempotent post-install provisioning script for a **CachyOS + KDE Plasma 6** des
    - **Filesystem:** Btrfs (enables Snapper, `snap-pac`, and zram)
    - **Bootloader:** **Limine** or **GRUB** (for bootable snapshot entries)
 
-## Fresh-Install Usage (Private Repository)
-
-Because this repository is **private**, authenticate with `gh` (or SSH) rather than an unauthenticated `curl`:
+## Fresh-Install Usage
 
 ```bash
-sudo pacman -S --needed github-cli
-gh auth login
-gh repo clone xKambr/cachyos-agentic-setup
-cd cachyos-agentic-setup
+curl -fsSLO https://raw.githubusercontent.com/xKambr/cachyos-agentic-setup/main/cachyos-agentic-setup.sh
+chmod +x cachyos-agentic-setup.sh
 ./cachyos-agentic-setup.sh
 ```
 
