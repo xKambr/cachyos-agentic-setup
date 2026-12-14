@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MOCK_LOG_FILE:-}" ]]; then
+  printf 'lsmod %s\n' "$*" >> "$MOCK_LOG_FILE"
+fi
+
+cat <<'EOF'
+Module                  Size  Used by
+xe                   3145728  2
+drm_ttm_helper         16384  1 xe
+EOF

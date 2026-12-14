@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MOCK_LOG_FILE:-}" ]]; then
+  printf 'update-desktop-database %s\n' "$*" >> "$MOCK_LOG_FILE"
+fi

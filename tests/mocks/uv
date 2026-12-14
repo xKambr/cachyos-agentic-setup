@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MOCK_LOG_FILE:-}" ]]; then
+  printf 'uv %s\n' "$*" >> "$MOCK_LOG_FILE"
+fi
+
+if [[ "${1:-}" == "tool" && "${2:-}" == "install" ]]; then
+  for arg in "$@"; do
+    case "$arg" in
+      plasma-mcp)
+        mkdir -p "$HOME/.local/bin"
+        cat > "$HOME/.local/bin/plasma-mcp" <<'EOF'
+#!/usr/bin/env bash
+echo "plasma-mcp mock"
+EOF
+        chmod +x "$HOME/.local/bin/plasma-mcp"
+        ;;
+      *kde-customizer*)
+        if [[ "${MOCK_UV_FAIL_THEMING:-0}" == "1" ]]; then
+          echo "mock uv: simulated kde-customizer failure" >&2
+          exit 1
+        fi
+        ;;
+    esac
+  done
+fi

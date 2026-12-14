@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MOCK_LOG_FILE:-}" ]]; then
+  printf 'kwriteconfig6 %s\n' "$*" >> "$MOCK_LOG_FILE"
+fi
+
+if [[ "${MOCK_KWRITE_FAIL:-0}" == "1" ]]; then
+  echo "mock kwriteconfig6 failure" >&2
+  exit 1
+fi
+
+cfg_file="kglobalshortcutsrc"
+groups=()
+key=""
+val=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --file)
+      cfg_file="${2:-}"
+      shift 2
+      ;;
+    --group)
+      groups+=("${2:-}")
+      shift 2
+      ;;
+    --key)
+      key="${2:-}"
+      shift 2
+      ;;
+    *)
+      val="$1"
+      shift
+      ;;
+  esac
+done
+
+mkdir -p "$HOME/.config"
+target="$HOME/.config/$cfg_file"
+if [[ "$cfg_file" == /* ]]; then
+  target="$cfg_file"
+fi
+
+header=""
+for g in "${groups[@]}"; do
+  header+="[${g}]"
+done
+printf '%s\n%s=%s\n' "$header" "$key" "$val" > "$target"

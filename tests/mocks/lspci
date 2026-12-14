@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MOCK_LOG_FILE:-}" ]]; then
+  printf 'lspci %s\n' "$*" >> "$MOCK_LOG_FILE"
+fi
+
+cat <<'EOF'
+03:00.0 VGA compatible controller: Intel Corporation Battlemage G21 [Arc B580] (rev 00)
+	Subsystem: Intel Corporation Device 1100
+	Kernel driver in use: xe
+	Kernel modules: xe
+EOF

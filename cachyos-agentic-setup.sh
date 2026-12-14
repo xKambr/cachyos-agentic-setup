@@ -10,13 +10,30 @@ set -euo pipefail
 NO_GAMING=0
 NO_THEMING=0
 NO_SNAPSHOT=0
+NO_EXTRA_SKILLS=0
 FORCE=0
 SUDO_KEEPALIVE_PID=""
 TMP_FILES=()
 
+EXTRA_SKILLS=(gaming-triage cachyos-security dotfiles-sync)
+EXTRA_SKILLS_BASE_URL="https://raw.githubusercontent.com/xKambr/cachyos-agentic-setup/main/skills"
+
 MANAGED_MARKER="<!-- managed-by: cachyos-agentic-setup -->"
 BASHRC_START_MARKER="# >>> cachyos-agentic-setup PATH >>>"
 BASHRC_END_MARKER="# <<< cachyos-agentic-setup PATH <<<"
+
+SCRIPT_DIR=""
+if [[ -n "${BASH_SOURCE[0]:-}" && -e "${BASH_SOURCE[0]}" ]]; then
+  if command -v readlink >/dev/null 2>&1; then
+    _script_path="$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
+  else
+    _script_path="${BASH_SOURCE[0]}"
+  fi
+  if _script_dir="$(cd -- "$(dirname -- "$_script_path")" 2>/dev/null && pwd -P)"; then
+    SCRIPT_DIR="$_script_dir"
+  fi
+  unset _script_path _script_dir
+fi
 
 log()  { printf '\033[1;34m[setup]\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m[ ok  ]\033[0m %s\n' "$*"; }
@@ -25,18 +42,22 @@ err()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 
 cleanup() {
   local rc=$?
-  if [[ -n "${SUDO_KEEPALIVE_PID}" ]] && kill -0 "${SUDO_KEEPALIVE_PID}" 2>/dev/null; then
+  if [[ -n "${SUDO_KEEPALIVE_PID:-}" ]] && kill -0 "${SUDO_KEEPALIVE_PID}" 2>/dev/null; then
     kill "${SUDO_KEEPALIVE_PID}" 2>/dev/null || true
     wait "${SUDO_KEEPALIVE_PID}" 2>/dev/null || true
   fi
   local f
-  for f in "${TMP_FILES[@]:-}"; do
-    if [[ -n "$f" && -e "$f" ]]; then
-      rm -f "$f" || true
-    fi
-  done
+  if [[ ${#TMP_FILES[@]} -gt 0 ]]; then
+    for f in "${TMP_FILES[@]}"; do
+      if [[ -n "$f" && -e "$f" ]]; then
+        rm -f -- "$f" || true
+      fi
+    done
+  fi
   return "$rc"
 }
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap cleanup EXIT
 
 usage() {
@@ -49,21 +70,23 @@ global rules/skills, fish shell helpers, Meta+Ctrl+A hotkey, and Intel Arc
 B580 + gaming packages.
 
 Options:
-  --no-gaming     Skip cachyos-gaming-meta, cachyos-gaming-applications, and lib32-vulkan-intel
-  --no-theming    Skip optional kde-customizer install (plasma-mcp theme tools)
-  --no-snapshot   Skip creating a baseline Snapper snapshot at the end
-  --force         Continue even if /etc/os-release does not identify CachyOS
-  -h, --help      Show this help message and exit
+  --no-gaming        Skip cachyos-gaming-meta, cachyos-gaming-applications, and lib32-vulkan-intel
+  --no-theming       Skip optional kde-customizer install (plasma-mcp theme tools)
+  --no-snapshot      Skip creating a baseline Snapper snapshot at the end
+  --no-extra-skills  Skip installing extra modular skills (gaming-triage, cachyos-security, dotfiles-sync)
+  --force            Continue even if /etc/os-release does not identify CachyOS
+  -h, --help         Show this help message and exit
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --no-gaming)   NO_GAMING=1 ;;
-    --no-theming)  NO_THEMING=1 ;;
-    --no-snapshot) NO_SNAPSHOT=1 ;;
-    --force)       FORCE=1 ;;
-    -h|--help)     usage; exit 0 ;;
+    --no-gaming)       NO_GAMING=1 ;;
+    --no-theming)      NO_THEMING=1 ;;
+    --no-snapshot)     NO_SNAPSHOT=1 ;;
+    --no-extra-skills) NO_EXTRA_SKILLS=1 ;;
+    --force)           FORCE=1 ;;
+    -h|--help)         usage; exit 0 ;;
     *)
       err "Unknown option: $1"
       usage >&2
@@ -74,30 +97,42 @@ while [[ $# -gt 0 ]]; do
 done
 
 make_temp() {
-  local t
-  t="$(mktemp)"
-  TMP_FILES+=("$t")
-  printf '%s' "$t"
+  local _mt_out="$1"
+  local _mt_dir="${2:-}"
+  local _mt_t
+  if [[ -n "$_mt_dir" ]]; then
+    _mt_t="$(mktemp "${_mt_dir%/}/.cachyos-agentic.tmp.XXXXXX")"
+  else
+    _mt_t="$(mktemp)"
+  fi
+  TMP_FILES+=("$_mt_t")
+  printf -v "$_mt_out" '%s' "$_mt_t"
 }
 
 write_managed_file() {
   local target="$1"
-  local tmp
-  tmp="$(make_temp)"
+  local mode="${2:-644}"
+  local target_dir tmp
+  target_dir="$(dirname -- "$target")"
+  mkdir -p -- "$target_dir"
+
+  make_temp tmp "$target_dir"
   cat > "$tmp"
+  chmod "$mode" "$tmp"
 
-  mkdir -p "$(dirname "$target")"
-
-  if [[ -f "$target" ]] && ! grep -qF "$MANAGED_MARKER" "$target"; then
+  if [[ -f "$target" || -L "$target" ]] && ! grep -qF "$MANAGED_MARKER" "$target" 2>/dev/null; then
     local backup="${target}.bak"
-    if [[ -e "$backup" ]]; then
+    if [[ -e "$backup" || -L "$backup" ]]; then
       backup="${target}.bak.$(date +%Y%m%d%H%M%S)"
+      if [[ -e "$backup" || -L "$backup" ]]; then
+        backup="$(mktemp -u "${target}.bak.$(date +%Y%m%d%H%M%S).XXXXXX")"
+      fi
     fi
-    cp -a "$target" "$backup"
+    cp -a -- "$target" "$backup"
     warn "Backed up existing unmanaged file to $backup"
   fi
 
-  mv "$tmp" "$target"
+  mv -f -- "$tmp" "$target"
 }
 
 # ------------------------------------------------------------------------------
@@ -105,6 +140,11 @@ write_managed_file() {
 # ------------------------------------------------------------------------------
 if [[ ${EUID} -eq 0 ]]; then
   err "Do not run this script as root. Run it as your normal desktop user (it will prompt for sudo)."
+  exit 1
+fi
+
+if [[ -z "${HOME:-}" || ! -d "$HOME" ]]; then
+  err "HOME is unset or does not point to an existing directory."
   exit 1
 fi
 
@@ -134,24 +174,29 @@ fi
 log "Requesting sudo credentials upfront..."
 sudo -v
 (
+  sleep_pid=""
+  trap '[[ -n "$sleep_pid" ]] && kill "$sleep_pid" 2>/dev/null || true; exit 0' TERM INT HUP
   while true; do
-    sleep 50
+    sleep 50 &
+    sleep_pid=$!
+    wait "$sleep_pid" 2>/dev/null || exit 0
+    sleep_pid=""
     sudo -n true 2>/dev/null || exit 0
   done
-) &
+) </dev/null >/dev/null 2>&1 &
 SUDO_KEEPALIVE_PID=$!
 
 # Non-fatal hardware sanity check for Arc B580 (xe driver + ReBAR reminder)
 log "Checking Intel Arc B580 / xe driver status (non-fatal)..."
-if command -v lsmod >/dev/null 2>&1 && lsmod | awk '{print $1}' | grep -qx 'xe'; then
+if command -v lsmod >/dev/null 2>&1 && lsmod | awk '$1 == "xe" {found=1} END {exit !found}'; then
   ok "Intel 'xe' kernel driver is loaded."
 else
   warn "Intel 'xe' kernel module not detected in lsmod (ignore if running inside a VM or before reboot)."
 fi
 
 if command -v lspci >/dev/null 2>&1; then
-  gpu_info="$(lspci -k | grep -A 3 -Ei 'VGA|Display|3D' || true)"
-  if printf '%s\n' "$gpu_info" | grep -qi 'Intel'; then
+  gpu_info="$(lspci -k | grep -A 4 -Ei 'VGA|Display|3D' || true)"
+  if [[ -n "$gpu_info" ]] && grep -qi 'Intel' <<< "$gpu_info"; then
     ok "Detected Intel GPU via lspci."
   else
     warn "No Intel GPU detected via lspci."
@@ -169,7 +214,7 @@ log "Installing Intel Mesa ANV Vulkan drivers first (prevents --noconfirm pickin
 sudo pacman -S --needed --noconfirm vulkan-intel vulkan-tools
 
 if [[ ${NO_GAMING} -eq 0 ]]; then
-  if grep -Eq '^[[:space:]]*\[multilib\][[:space:]]*$' /etc/pacman.conf; then
+  if [[ -r /etc/pacman.conf ]] && grep -Eq '^[[:space:]]*\[multilib\]([[:space:]]*(#.*)?)?$' /etc/pacman.conf; then
     sudo pacman -S --needed --noconfirm lib32-vulkan-intel
   else
     warn "[multilib] repo is not enabled in /etc/pacman.conf; skipping lib32-vulkan-intel."
@@ -191,13 +236,22 @@ fi
 # Step 2: Install Google Antigravity CLI (agy)
 # ------------------------------------------------------------------------------
 mkdir -p "$HOME/.local/bin"
-export PATH="$HOME/.local/bin:$PATH"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
 
 if command -v agy >/dev/null 2>&1; then
   ok "Antigravity CLI already installed: $(agy --version 2>/dev/null || command -v agy)"
 else
   log "Installing Google Antigravity CLI (agy)..."
-  curl -fsSL https://antigravity.google/cli/install.sh | bash
+  agy_installer=""
+  make_temp agy_installer
+  if ! curl -fsSL "https://antigravity.google/cli/install.sh" -o "$agy_installer" || [[ ! -s "$agy_installer" ]]; then
+    err "Failed to download Google Antigravity CLI installer."
+    exit 1
+  fi
+  bash "$agy_installer"
   hash -r
   if ! command -v agy >/dev/null 2>&1; then
     err "agy installation completed, but 'agy' was not found in $HOME/.local/bin or on PATH."
@@ -214,10 +268,13 @@ uv tool install --upgrade plasma-mcp
 
 if [[ ${NO_THEMING} -eq 0 ]]; then
   log "Installing/upgrading kde-customizer (for plasma-mcp theme tools)..."
-  uv tool install --upgrade git+https://github.com/RJCogburn/kde-customizer
+  if ! uv tool install --upgrade git+https://github.com/RJCogburn/kde-customizer; then
+    warn "Optional kde-customizer install failed (offline or build error); continuing without theme tools."
+  fi
 else
   log "Skipping kde-customizer (--no-theming)."
 fi
+hash -r
 
 PLASMA_MCP_BIN="$HOME/.local/bin/plasma-mcp"
 if [[ ! -x "$PLASMA_MCP_BIN" ]]; then
@@ -234,16 +291,24 @@ MCP_CONFIG="$MCP_CONFIG_DIR/mcp_config.json"
 mkdir -p "$MCP_CONFIG_DIR"
 
 log "Configuring $MCP_CONFIG with plasma MCP server..."
-mcp_tmp="$(make_temp)"
+mcp_tmp=""
+make_temp mcp_tmp "$MCP_CONFIG_DIR"
 if [[ -s "$MCP_CONFIG" ]]; then
-  if jq empty "$MCP_CONFIG" 2>/dev/null; then
-    jq --arg bin "$PLASMA_MCP_BIN" \
-      '(.mcpServers //= {}) | .mcpServers.plasma = {command: $bin, args: []}' \
-      "$MCP_CONFIG" > "$mcp_tmp"
+  if jq -e 'type == "object"' "$MCP_CONFIG" >/dev/null 2>&1; then
+    jq --arg bin "$PLASMA_MCP_BIN" '
+      .mcpServers = (if (.mcpServers | type) == "object" then .mcpServers else {} end)
+      | .mcpServers.plasma = (
+          (if (.mcpServers.plasma | type) == "object" then .mcpServers.plasma else {} end)
+          + {command: $bin, args: []}
+        )
+    ' "$MCP_CONFIG" > "$mcp_tmp"
   else
-    mcp_bak="${MCP_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
-    cp -a "$MCP_CONFIG" "$mcp_bak"
-    warn "Existing $MCP_CONFIG was invalid JSON; backed up to $mcp_bak and recreating."
+    mcp_bak="${MCP_CONFIG}.bak"
+    if [[ -e "$mcp_bak" || -L "$mcp_bak" ]]; then
+      mcp_bak="${MCP_CONFIG}.bak.$(date +%Y%m%d%H%M%S)"
+    fi
+    cp -a -- "$MCP_CONFIG" "$mcp_bak"
+    warn "Existing $MCP_CONFIG was invalid or non-object JSON; backed up to $mcp_bak and recreating."
     jq -n --arg bin "$PLASMA_MCP_BIN" \
       '{mcpServers: {plasma: {command: $bin, args: []}}}' > "$mcp_tmp"
   fi
@@ -251,7 +316,8 @@ else
   jq -n --arg bin "$PLASMA_MCP_BIN" \
     '{mcpServers: {plasma: {command: $bin, args: []}}}' > "$mcp_tmp"
 fi
-mv "$mcp_tmp" "$MCP_CONFIG"
+chmod 600 "$mcp_tmp"
+mv -f -- "$mcp_tmp" "$MCP_CONFIG"
 ok "Updated $MCP_CONFIG"
 
 # ------------------------------------------------------------------------------
@@ -375,7 +441,7 @@ Use this workflow for system updates, snapshot rollbacks, disk cleanup, and GPU/
 ## 3. Intel Arc B580 (`xe` + Mesa ANV) Verification
 - Confirm active GPU kernel driver (`xe`) and ReBAR allocation:
   ```bash
-  lspci -k -s "$(lspci | awk '/VGA|Display/{print $1; exit}')"
+  lspci -k -s "$(lspci | awk '/VGA|Display|3D/{print $1; exit}')"
   ```
 - Confirm Mesa Intel Vulkan ICD is healthy:
   ```bash
@@ -388,28 +454,67 @@ Use this workflow for system updates, snapshot rollbacks, disk cleanup, and GPU/
   ```
 EOF
 
+if [[ ${NO_EXTRA_SKILLS} -eq 0 ]]; then
+  log "Installing extra modular skills..."
+  for skill in "${EXTRA_SKILLS[@]}"; do
+    local_skill_src=""
+    if [[ -n "${SCRIPT_DIR}" ]]; then
+      local_skill_src="${SCRIPT_DIR}/skills/${skill}/SKILL.md"
+    fi
+    skill_dest="$HOME/.gemini/config/skills/${skill}/SKILL.md"
+
+    if [[ -n "$local_skill_src" && -f "$local_skill_src" ]]; then
+      log "Installing extra skill from local repo: ${skill}..."
+      write_managed_file "$skill_dest" < "$local_skill_src"
+      ok "Installed extra skill: ${skill}"
+    else
+      skill_url="${EXTRA_SKILLS_BASE_URL}/${skill}/SKILL.md"
+      log "Downloading extra skill: ${skill}..."
+      skill_tmp=""
+      make_temp skill_tmp
+      if curl -fsSL "$skill_url" -o "$skill_tmp" && [[ -s "$skill_tmp" ]]; then
+        write_managed_file "$skill_dest" < "$skill_tmp"
+        ok "Installed extra skill: ${skill}"
+      else
+        warn "Could not download extra skill '${skill}' from ${skill_url} (offline or unavailable); skipping."
+      fi
+    fi
+  done
+else
+  log "Skipping extra modular skills (--no-extra-skills)."
+fi
+
 # ------------------------------------------------------------------------------
 # Step 5: Launcher Wrapper & Shell Integration (fish + bash)
 # ------------------------------------------------------------------------------
 log "Creating ~/Work workspace and ~/.local/bin/agy-launch wrapper..."
 mkdir -p "$HOME/Work" "$HOME/.local/bin"
 
-cat > "$HOME/.local/bin/agy-launch" <<'EOF'
+write_managed_file "$HOME/.local/bin/agy-launch" 755 <<'EOF'
 #!/usr/bin/env bash
+# <!-- managed-by: cachyos-agentic-setup -->
 set -euo pipefail
-export PATH="$HOME/.local/bin:$PATH"
+case ":$PATH:" in
+  *":$HOME/.local/bin:"*) ;;
+  *) export PATH="$HOME/.local/bin:$PATH" ;;
+esac
 mkdir -p "$HOME/Work"
 cd "$HOME/Work"
-exec "$HOME/.local/bin/agy" "$@"
+if [[ -x "$HOME/.local/bin/agy" ]]; then
+  exec "$HOME/.local/bin/agy" "$@"
+fi
+if command -v agy >/dev/null 2>&1; then
+  exec agy "$@"
+fi
+printf 'Error: agy binary not found in %s or on PATH.\n' "$HOME/.local/bin" >&2
+exit 127
 EOF
-chmod +x "$HOME/.local/bin/agy-launch"
 
 log "Writing fish drop-in configuration ($HOME/.config/fish/conf.d/90-agentic.fish)..."
-mkdir -p "$HOME/.config/fish/conf.d"
-cat > "$HOME/.config/fish/conf.d/90-agentic.fish" <<'EOF'
-# Managed by cachyos-agentic-setup.sh
+write_managed_file "$HOME/.config/fish/conf.d/90-agentic.fish" 644 <<'EOF'
+# <!-- managed-by: cachyos-agentic-setup -->
 if status is-interactive
-    fish_add_path -g ~/.local/bin
+    fish_add_path -g "$HOME/.local/bin"
 
     function a --description "Launch Antigravity CLI (agy)"
         agy $argv
@@ -433,7 +538,8 @@ if status is-interactive
 
     function diagnose-crash --description "Launch agy to diagnose recent crashes with diagnose-crash skill"
         if test (count $argv) -gt 0
-            agy -i "Use the diagnose-crash skill to investigate: "(string join " " -- $argv)
+            set -l query (string join " " -- $argv)
+            agy -i "Use the diagnose-crash skill to investigate: $query"
         else
             agy -i "Use the diagnose-crash skill to inspect recent crashes, coredumps, and journal errors on this system."
         end
@@ -463,7 +569,7 @@ $BASHRC_END_MARKER
 EOF
   ok "Added PATH block to ~/.bashrc"
 else
-  ok "~/.bashrc already contains cachyos-agentic-setup PATH block"
+  ok "$HOME/.bashrc already contains cachyos-agentic-setup PATH block"
 fi
 
 # ------------------------------------------------------------------------------
@@ -473,27 +579,47 @@ log "Creating KDE Plasma application entry and Meta+Ctrl+A global shortcut..."
 APPS_DIR="$HOME/.local/share/applications"
 mkdir -p "$APPS_DIR"
 
+if ! command -v konsole >/dev/null 2>&1; then
+  warn "konsole not found on PATH; agy-agent.desktop expects Konsole unless customized."
+fi
+
+escaped_home="${HOME//\\/\\\\}"
+escaped_home="${escaped_home//\"/\\\"}"
+escaped_home="${escaped_home//\$/\\\$}"
+escaped_home="${escaped_home//\`/\\\`}"
+DESKTOP_EXEC="konsole -e \"${escaped_home}/.local/bin/agy-launch\""
+
 DESKTOP_FILE="$APPS_DIR/agy-agent.desktop"
-cat > "$DESKTOP_FILE" <<EOF
+write_managed_file "$DESKTOP_FILE" 644 <<EOF
 [Desktop Entry]
+# ${MANAGED_MARKER}
 Type=Application
 Name=Antigravity Agent
 GenericName=Agentic AI Terminal
 Comment=Launch Google Antigravity CLI in Konsole
-Exec=konsole -e ${HOME}/.local/bin/agy-launch
+Exec=${DESKTOP_EXEC}
 Icon=utilities-terminal
 Terminal=false
 Categories=Development;System;
 StartupNotify=true
 EOF
-chmod 644 "$DESKTOP_FILE"
 
+mkdir -p "$HOME/.config"
 if command -v kwriteconfig6 >/dev/null 2>&1; then
-  kwriteconfig6 --file kglobalshortcutsrc \
+  existing_shortcut=""
+  if command -v kreadconfig6 >/dev/null 2>&1; then
+    existing_shortcut="$(kreadconfig6 --file kglobalshortcutsrc --group services --group agy-agent.desktop --key _launch 2>/dev/null || true)"
+  fi
+  if [[ -n "$existing_shortcut" && "$existing_shortcut" != "none" ]]; then
+    ok "Preserving existing shortcut '$existing_shortcut' in ~/.config/kglobalshortcutsrc"
+  elif kwriteconfig6 --file kglobalshortcutsrc \
     --group services \
     --group agy-agent.desktop \
-    --key _launch "Meta+Ctrl+A"
-  ok "Registered Meta+Ctrl+A shortcut in ~/.config/kglobalshortcutsrc"
+    --key _launch "Meta+Ctrl+A"; then
+    ok "Registered Meta+Ctrl+A shortcut in ~/.config/kglobalshortcutsrc"
+  else
+    warn "kwriteconfig6 failed to register Meta+Ctrl+A shortcut; continuing."
+  fi
 else
   warn "kwriteconfig6 not found; skipping automatic Meta+Ctrl+A registration."
 fi
@@ -512,8 +638,11 @@ if [[ ${NO_SNAPSHOT} -eq 0 ]]; then
   if command -v snapper >/dev/null 2>&1 && sudo snapper -c root list >/dev/null 2>&1; then
     SNAP_DESC="cachyos-agentic-clean-baseline ($(date '+%Y-%m-%d %H:%M'))"
     log "Creating baseline Snapper snapshot: $SNAP_DESC"
-    sudo snapper -c root create --description "$SNAP_DESC"
-    ok "Baseline snapshot created."
+    if sudo snapper -c root create --description "$SNAP_DESC"; then
+      ok "Baseline snapshot created."
+    else
+      warn "Failed to create baseline Snapper snapshot; continuing."
+    fi
   else
     warn "Snapper root config not active or snapper not installed; skipping baseline snapshot."
   fi

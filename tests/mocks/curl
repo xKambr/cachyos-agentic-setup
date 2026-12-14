@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ -n "${MOCK_LOG_FILE:-}" ]]; then
+  printf 'curl %s\n' "$*" >> "$MOCK_LOG_FILE"
+fi
+
+out_file=""
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|--output)
+      out_file="${2:-}"
+      shift 2
+      ;;
+    -o*)
+      out_file="${1#-o}"
+      shift
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+
+emit_content() {
+  if [[ -n "$out_file" ]]; then
+    cat > "$out_file"
+  else
+    cat
+  fi
+}
+
+if [[ "${MOCK_CURL_MODE:-normal}" == "offline" ]]; then
+  exit 22
+fi
+
+case "$url" in
+  https://antigravity.google/cli/install.sh)
+    emit_content <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/agy" <<'AGYEOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then
+  echo "agy 1.0.0-mock"
+  exit 0
+fi
+echo "mock agy invoked: $*"
+AGYEOF
+chmod +x "$HOME/.local/bin/agy"
+EOF
+    ;;
+  https://raw.githubusercontent.com/xKambr/cachyos-agentic-setup/main/skills/*/SKILL.md)
+    if [[ "${MOCK_CURL_MODE:-normal}" == "offline-skills" ]]; then
+      exit 22
+    fi
+    if [[ "${MOCK_CURL_MODE:-normal}" == "empty-skills" ]]; then
+      : | emit_content
+      exit 0
+    fi
+    skill_name="${url%/SKILL.md}"
+    skill_name="${skill_name##*/}"
+    emit_content <<EOF
+---
+name: ${skill_name}
+description: Mocked extra skill ${skill_name} for automated testing.
+---
+<!-- managed-by: cachyos-agentic-setup -->
+
+# Mock ${skill_name}
+
+Downloaded via mock curl.
+EOF
+    ;;
+  *)
+    echo "mock curl: unexpected URL: $url" >&2
+    exit 22
+    ;;
+esac
